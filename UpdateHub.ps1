@@ -4,14 +4,14 @@ Add-Type -AssemblyName System.Windows.Forms
 $root=$PSScriptRoot
 $stage=$null
 try {
- $cfg=Join-Path $root 'update-feed.txt'
- if(!(Test-Path -LiteralPath $cfg)){throw 'No update feed configured yet. See UPDATE-README.txt.'}
- $url=(Get-Content -LiteralPath $cfg -Raw).Trim()
- if($url -notmatch '^https://'){throw 'The update feed must use HTTPS.'}
+ $url='https://raw.githubusercontent.com/C13ANK1LL01/Afterdark-Gaming-Hub/main/update.json'
  $builder=New-Object System.UriBuilder($url)
  $builder.Query='afterdark_refresh='+[guid]::NewGuid().ToString('N')
- $release=Invoke-RestMethod -Uri $builder.Uri.AbsoluteUri -Headers @{'Cache-Control'='no-cache';'Pragma'='no-cache'} -TimeoutSec 20
- if([version]$release.version -le $CurrentVersion){[void][Windows.Forms.MessageBox]::Show('You are up to date.','Afterdark Updates');return}
+ $release=Invoke-RestMethod -Uri $builder.Uri.AbsoluteUri -Headers @{'Cache-Control'='no-cache, no-store';'Pragma'='no-cache'} -TimeoutSec 20
+ if(!$release.version){throw 'Update feed returned no version.'}
+ $remote=[version]$release.version
+ Add-Content -LiteralPath (Join-Path $root 'update.log') -Value ("$(Get-Date -Format o) Installed=$CurrentVersion Remote=$remote Feed=$url")
+ if($remote -le $CurrentVersion){[void][Windows.Forms.MessageBox]::Show("Installed: $CurrentVersion`nAvailable: $remote",'Afterdark Updates');return}
  if($release.url -notmatch '^https://' -or $release.sha256 -notmatch '^[a-fA-F0-9]{64}$'){throw 'Invalid update manifest.'}
 
  $stage=Join-Path $root ('GamingHub.'+[guid]::NewGuid().ToString()+'.tmp')
