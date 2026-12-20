@@ -1,0 +1,121 @@
+name: Gaming Hub automatic optimisation 3.0.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hub302.yml']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust-hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Update Rust thumbnail loading and background polling
+        shell: python
+        run: |
+          from pathlib import Path
+          import re
+          def edit(path, changes):
+              p=Path(path)
+              t=p.read_text(encoding='utf8')
+              for old,new in changes:
+                  assert t.count(old)==1, (path,old)
+                  t=t.replace(old,new)
+              p.write_text(t,encoding='utf8')
+          for name in ['Cargo.toml','Cargo.lock','tauri.conf.json']:
+              old='name = "afterdark-gaming-hub"\nversion = "3.0.1"' if name=='Cargo.lock' else '"3.0.1"'
+              edit(name,[(old,old.replace('3.0.1','3.0.2'))])
+          edit('src/media.rs',[["pub fn current()","use std::{sync::Mutex,time::{Duration,Instant}};\n\nstruct Artwork {\n    key: (String,String,String),\n    saved: Instant,\n    image: String,\n}\nstatic LAST_ART: Mutex<Option<Artwork>> = Mutex::new(None);\n\nfn artwork(cache:&Mutex<Option<Artwork>>, track:&Track, read:impl FnOnce()->Option<String>)->Option<String>{\n    if track.title.is_empty(){return read()}\n    let key=(track.title.clone(),track.artist.clone(),track.album.clone());\n    if let Ok(guard)=cache.lock(){\n        if let Some(entry)=guard.as_ref(){\n            if entry.key==key && entry.saved.elapsed()<Duration::from_secs(120){\n                return Some(entry.image.clone());\n            }\n        }\n    }\n    // Do not hold the lock across Windows media calls or image decoding.\n    let image=read()?;\n    if let Ok(mut guard)=cache.lock(){\n        *guard=Some(Artwork{key,saved:Instant::now(),image:image.clone()});\n    }\n    Some(image)\n}\n\n#[test]\nfn artwork_reuse_and_track_change(){\n    let cache=Mutex::new(None);\n    let mut t=Track{title:\"First\".into(),..Default::default()};\n    assert_eq!(artwork(&cache,&t,||None),None);\n    assert_eq!(artwork(&cache,&t,||Some(\"A\".into())).as_deref(),Some(\"A\"));\n    assert_eq!(artwork(&cache,&t,||panic!(\"decoded twice\")).as_deref(),Some(\"A\"));\n    t.artist=\"Another artist\".into();\n    assert_eq!(artwork(&cache,&t,||Some(\"B\".into())).as_deref(),Some(\"B\"));\n    cache.lock().unwrap().as_mut().unwrap().saved-=Duration::from_secs(121);\n    assert_eq!(artwork(&cache,&t,||Some(\"C\".into())).as_deref(),Some(\"C\"));\n}\npub fn current()"],["let art=(||{","let mut track=Track{title:media.Title().map_err(|e|e.to_string())?.to_string_lossy(),artist:media.Artist().map_err(|e|e.to_string())?.to_string_lossy(),album:media.AlbumTitle().map_err(|e|e.to_string())?.to_string_lossy(),art:None};\n        let art=artwork(&LAST_ART,&track,||{"],["})();\n        return Ok(Track{title:media.Title().map_err(|e|e.to_string())?.to_string_lossy(),artist:media.Artist().map_err(|e|e.to_string())?.to_string_lossy(),album:media.AlbumTitle().map_err(|e|e.to_string())?.to_string_lossy(),art})","});\n        track.art=art;\n        return Ok(track)"]])
+          edit('ui/app.js',[["function getFiltered(){","const gameOrder=new Intl.Collator(undefined,{numeric:true});\nfunction getFiltered(){"],["a.name.localeCompare(b.name,undefined,{numeric:true})","gameOrder.compare(a.name,b.name)"],["const az=(a,b)=>","const order=$('sort').value;\n const az=(a,b)=>"],["switch($('sort').value)","switch(order)"],["art.append(img);images.push(img);","if(g.target.startsWith('playnite://playnite/start/')){art.append(img);images.push(img)}"],["then(src=>{cache.set(target,src);","then(src=>{if(epoch!==coverEpoch)return;cache.set(target,src);"],["if(!document.hidden){background();pumpCovers();","if(!document.hidden){\n if(!shown&&filtered.length)appendPage();\n else if(shown<filtered.length){pageObserver.unobserve($('page-marker'));pageObserver.observe($('page-marker'))}\n background();pumpCovers();"],["$('track-detail').textContent=t.title?(t.title+' · '+t.artist):'Spotify not open';","const detail=t.title?(t.title+' · '+t.artist):'Spotify not open';if($('track-detail').textContent!==detail)$('track-detail').textContent=detail;"],["else $('album').removeAttribute('src')","else if($('album').hasAttribute('src'))$('album').removeAttribute('src')"]])
+      - name: Validate frontend
+        run: node --check ui/app.js
+      - name: Check hidden and restored library paging
+        shell: pwsh
+        run: |
+          @'
+          const source=require('fs').readFileSync('ui/app.js','utf8');
+          const assert=require('node:assert/strict');
+          let shown=0,filtered=[1],timer=null,loads=0,polls=0;
+          const document={hidden:true,body:{classList:{toggle(){}}},hasFocus:()=>true};
+          const $=()=>({replaceChildren(){}});
+          function appendPage(){loads++;shown=1}
+          function background(){polls++}
+          function pumpCovers(){}
+          const setInterval=()=>1,clearInterval=()=>{};
+          eval(source.slice(source.indexOf('function schedule()'),source.indexOf("for(const event of ['focus','blur']")));
+          schedule();assert.equal(loads,0);assert.equal(polls,0);
+          document.hidden=false;schedule();schedule();assert.equal(loads,1);
+          '@ | node
+      - name: Test native code
+        run: cargo test --locked
+      - name: Build Windows executable
+        run: cargo build --release --locked
+      - name: Smoke-test opening a synthetic library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'afterdark-rust-smoke'
+          New-Item -ItemType Directory -Force (Join-Path $root 'rust-runtime') | Out-Null
+          $library=Join-Path $root 'library.json'
+          '[{"name":"Smoke Test","source":"Steam","target":"steam://rungameid/1","favorite":true,"installed":false,"last":"2026-12-01"}]' | Set-Content -LiteralPath $library -Encoding utf8
+          $before=(Get-FileHash -LiteralPath $library).Hash
+          $ready=Join-Path $root 'rust-runtime/ready-ci.txt'
+          $exe=Join-Path $pwd 'target/release/afterdark-gaming-hub.exe'
+          $process=Start-Process -FilePath $exe -ArgumentList ('--root "'+$root+'" --ready-file "'+$ready+'"') -PassThru
+          try{
+            $deadline=(Get-Date).AddSeconds(45)
+            while(!(Test-Path -LiteralPath $ready)){
+              if($process.HasExited -or (Get-Date) -gt $deadline){throw 'Rust WebView did not open the test library'}
+              Start-Sleep -Milliseconds 500
+            }
+            if((Get-FileHash -LiteralPath $library).Hash -ne $before){throw 'Opening the app unexpectedly altered the library'}
+          }finally{if(!$process.HasExited){Stop-Process -Id $process.Id -Force}}
+      - name: Prepare migration artifacts (do not publish the live feed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $version='3.0.2'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/afterdark-gaming-hub.exe dist/AfterdarkGamingHub.exe
+          $file=Get-Item dist/AfterdarkGamingHub.exe
+          $sha=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $url="https://github.com/C13ANK1LL01/Afterdark-Gaming-Hub/releases/download/rust-v$version/AfterdarkGamingHub.exe"
+          @{version=$version;url=$url;sha256=$sha;bytes=$file.Length}|ConvertTo-Json|Set-Content dist/rust-update.json -Encoding utf8
+          $bridge=(Get-Content migration/GamingHub.ps1.in -Raw).Replace('@@VERSION@@',$version).Replace('@@URL@@',$url).Replace('@@SHA256@@',$sha).Replace('@@BYTES@@',"$($file.Length)")
+          $tokens=$null;$errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($bridge,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Migration bridge syntax invalid'}
+          $bridge|Set-Content dist/GamingHub.ps1 -Encoding UTF8
+          @{version=$version;url="https://raw.githubusercontent.com/C13ANK1LL01/Afterdark-Gaming-Hub/main/releases/$version/GamingHub.ps1";sha256=(Get-FileHash dist/GamingHub.ps1 -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content dist/update.json -Encoding utf8
+      - name: Publish checked release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $m=Get-Content dist/rust-update.json -Raw | ConvertFrom-Json
+          if($m.version -ne '3.0.2'){throw 'Wrong version'}
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Cargo.toml Cargo.lock tauri.conf.json src/media.rs ui/app.js
+          git commit -m 'Reduce repeated media decoding and unnecessary cover work in Gaming Hub 3.0.2'
+          git push origin HEAD:main
+          if($LASTEXITCODE){throw 'Source push failed'}
+          gh release create rust-v3.0.2 dist/AfterdarkGamingHub.exe --target (git rev-parse HEAD) --title 'Gaming Hub 3.0.2' --notes 'Reuse Spotify artwork, skip unsupported cover requests, speed up game sorting and restore hidden library pages.'
+          if($LASTEXITCODE){throw 'Release failed'}
+          Invoke-WebRequest $m.url -OutFile verified.exe
+          if((Get-FileHash verified.exe).Hash -ne $m.sha256){throw 'Hash mismatch'}
+          Copy-Item dist/rust-update.json ../rust-update.json
+          New-Item -ItemType Directory -Force ../releases/3.0.2 | Out-Null
+          Copy-Item dist/GamingHub.ps1 ../releases/3.0.2/
+          git add -f ../rust-update.json ../releases/3.0.2/GamingHub.ps1
+          git commit -m 'Stage 3.0.2 migration'
+          $legacy=Get-Content dist/update.json -Raw | ConvertFrom-Json
+          $legacy.url=$legacy.url.Replace('/main/',('/'+(git rev-parse HEAD)+'/'))
+          $legacy | ConvertTo-Json | Set-Content ../update.json -Encoding utf8
+          git add ../update.json
+          git commit -m 'Activate Gaming Hub 3.0.2'
+          git push origin HEAD:main
