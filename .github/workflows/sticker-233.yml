@@ -27,7 +27,7 @@ jobs:
           fi
           curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/Afterdark.exe" -o public.exe
           cmp Afterdark.exe public.exe
-          curl -fsSL --retry 3 "https://api.github.com/repos/$GH_REPO/releases?per_page=100" | jq -e '.[] | select(.tag_name=="sticker-v2.3.3") | .assets[] | select(.name=="Afterdark.exe" and .digest=="sha256:1812f1aef3cf4b301a75e952ebfb090e54dc80ec9d105bce35ec0cd3a2c8ca0b")' >/dev/null
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e '.[] | select(.tag_name=="sticker-v2.3.3") | .assets[] | select(.name=="Afterdark.exe" and .digest=="sha256:1812f1aef3cf4b301a75e952ebfb090e54dc80ec9d105bce35ec0cd3a2c8ca0b")' >/dev/null
           gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -v '^sticker-'
 
   automatic-update:
