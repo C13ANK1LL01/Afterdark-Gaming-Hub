@@ -1,0 +1,73 @@
+name: Publish Sticker Library binary 2.3.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sticker-231.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish only the Windows executable
+        run: |
+          set -euo pipefail
+          for part in 1dce33f7cda3c7cdb62d638cbe6d67569928605b 3975622fc84eee630125385ca0551d75efd751e5 f33db3925f9c25b120d79fd4bf9d7d1907bbb9de cc2d99dfa5e2299bdbecd240ce5745b5be4ef271 d4f0193eba3e00339cad3859f88aba7b80fcd267 19574f8aa402941cde3fca3a8d1215fe46b8c2e5 9f91b2596c3776b8b3350a252609aebdcf3999ad 9aa3385bf8bd91f8f1b0a6bb0411f46eb7fdf446 6ad693f22563a5625d45c1d17bb15135aa43ad7e 77b8597d8fd8c95f694ce0d43ad66f4ef3fc794c 80fa375662f5e72f196d9d4c7b526d642650ed1a 132cb047e764bc885a6daa3c7c3b48e3e8802eb3 e8629afca53c10fe1711eb0c3d295c69a92fdbfe b96994e0a5e9a4cb71c442c0ea147c04b78f4392 e897470a33eba2c1bad16aafb71200ac55632925 23d838d0bad7ba538d252e60d202dea8e04ac0c6 05b4318d04ffe4ad883a6eb9820c889b8716b134 d8dfe0adbbd68135c6e90522d118c092a73ba8cd; do
+            gh api "repos/$GH_REPO/git/blobs/$part" --jq .content | base64 --decode >> host.gz
+          done
+          gzip -dc host.gz > Afterdark.exe
+          echo '1d4df5a9dfaafec9fcf7f3ace0ff18ec16f82374ee87c6c5e735fbc9252b5918  Afterdark.exe' | sha256sum -c -
+          tag=sticker-v2.3.1
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" Afterdark.exe --latest=false --target "$GITHUB_SHA" --title 'Sticker Library 2.3.1 (separate Windows app)' --notes 'Version-only automatic update test for Sticker Library. Open 2.3.0, allow the download, then close and reopen to see 2.3.1.'
+          fi
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/Afterdark.exe" -o public.exe
+          cmp Afterdark.exe public.exe
+          curl -fsSL --retry 3 "https://api.github.com/repos/$GH_REPO/releases?per_page=100" | jq -e '.[] | select(.tag_name=="sticker-v2.3.1") | .assets[] | select(.name=="Afterdark.exe" and .digest=="sha256:1d4df5a9dfaafec9fcf7f3ace0ff18ec16f82374ee87c6c5e735fbc9252b5918")' >/dev/null
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -v '^sticker-'
+
+  automatic-update:
+    needs: publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 7
+    steps:
+      - name: Exercise the real public 2.3.0 to 2.3.1 upgrade
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'Sticker test'
+          $env:LOCALAPPDATA=Join-Path $root 'profile'
+          New-Item -ItemType Directory -Path "$root\Web" -Force | Out-Null
+          Set-Content "$root\Web\index.html" '<html><body><main id="workspace"></main></body></html>'
+          $exe="$root\Afterdark.exe"
+          $log="$env:LOCALAPPDATA\C13ANK1LL Afterdark\native-update.log"
+          Invoke-WebRequest 'https://github.com/C13ANK1LL01/Afterdark-Gaming-Hub/releases/download/sticker-v2.3.0/Afterdark.exe' -OutFile $exe
+          $old='b610bd6c3f6d089d5e624f2dc944649f3b19115936bb8ff56f4fb695a42deb91'
+          if ((Get-FileHash $exe).Hash -ne $old) { throw 'Wrong initial EXE' }
+          function Wait-Status($message) {
+            for ($i=0;$i -lt 135;$i++) {
+              if (Test-Path $log) {
+                $line=Get-Content $log -Raw
+                if ($line -like "*$message*") {Write-Host $line;return}
+                if ($line -and $line -notlike '*Downloaded*') {throw $line}
+              }
+              Start-Sleep -Seconds 1
+            }
+            throw "Timed out waiting for $message"
+          }
+          $p=Start-Process $exe -WorkingDirectory $root -PassThru
+          Wait-Status 'Downloaded 2.3.1'
+          if (!$p.CloseMainWindow()) { Stop-Process -Id $p.Id }
+          $p.WaitForExit()
+          Wait-Status 'Installed 2.3.1'
+          if ((Get-FileHash $exe).Hash -ne '1d4df5a9dfaafec9fcf7f3ace0ff18ec16f82374ee87c6c5e735fbc9252b5918' -or (Get-FileHash "$exe.previous").Hash -ne $old) {throw 'Replacement or backup mismatch'}
+          Remove-Item $log
+          $p=Start-Process $exe -WorkingDirectory $root -PassThru
+          Wait-Status 'Up to date 2.3.1'
+          Stop-Process -Id $p.Id
