@@ -1,0 +1,31 @@
+name: Publish Sticker Library binary 2.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sticker-230.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish only the Windows executable
+        run: |
+          set -euo pipefail
+          for part in 565eeae3feccd0e0efb29ccbae867c315e9fce52 fd2be88a335532181e4e918562fc1180161a3d1b 49ad5fae4ac5ea6c0629778a873f917dfb9451a0 dd2ac6ece73282a863897f69f54809e7444c870c d43cd1680ddc8035c6d815ebbd83aeeabd84e6e9 5b1c72943338b7ce6e6aab73416b651ef4339469 43ef61c7862a4ad2120c52bbaca5c6bdc572cba3 db4244206eca44fef675775e40c051bb29434d48 347c7fd9bb30823bb0bc54c2503115f2fa3ea4a3 e94454200560f10d182a42784a27e34dfc23af3c 5a9ada45c2b49a45a784b8aecb7938ed82e032ee e2c32278fd8f36cf1ece0183b04fbc0ee1e6cee6 f285bbc3628b634fcab414fca058694480ce2b3e f46c3d60996ef8bf9474981164fa8bba2a6251dd a799f504900aa5cf1b2b724f169581099f636559 ca6a1332c6b2f660bcd46537c28f7fc50573e841 e04afa7e8a4c9c5751ab101cbe93dd9fca12df42 8b008b4a1396e06d434255e1874f579782d23dd9; do
+            gh api "repos/$GH_REPO/git/blobs/$part" --jq .content | base64 --decode >> host.gz
+          done
+          gzip -dc host.gz > Afterdark.exe
+          echo 'b610bd6c3f6d089d5e624f2dc944649f3b19115936bb8ff56f4fb695a42deb91  Afterdark.exe' | sha256sum -c -
+          tag=sticker-v2.3.0
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" Afterdark.exe --latest=false --target "$GITHUB_SHA" --title 'Sticker Library 2.3.0 (separate Windows app)' --notes 'For existing Sticker Library users only. Close Sticker Library, back up Afterdark.exe and replace it in the original folder beside Web. Future Sticker Library releases are checked automatically without a GitHub login and applied after exit. This file is separate from Gaming Hub.'
+          fi
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/Afterdark.exe" -o public.exe
+          cmp Afterdark.exe public.exe
+          curl -fsSL --retry 3 "https://api.github.com/repos/$GH_REPO/releases?per_page=100" | jq -e '.[] | select(.tag_name=="sticker-v2.3.0") | .assets[] | select(.name=="Afterdark.exe" and .digest=="sha256:b610bd6c3f6d089d5e624f2dc944649f3b19115936bb8ff56f4fb695a42deb91")' >/dev/null
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -v '^sticker-'
