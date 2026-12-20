@@ -1,0 +1,49 @@
+name: Publish Gaming Hub 3.0.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-rust-300.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tested Windows build and publish
+        run: |
+          set -euo pipefail
+          test "$(jq -r .version update.json)" = 2.7.7
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17351051623/zip > "$RUNNER_TEMP/hub.zip"
+          echo "9b98cae79d631094279a45c366c3854560d876f9f78054790bdb061341cb11a1  $RUNNER_TEMP/hub.zip" | sha256sum -c -
+          mkdir -p releases/3.0.0
+          unzip -q "$RUNNER_TEMP/hub.zip" -d "$RUNNER_TEMP/hub"
+          d="$RUNNER_TEMP/hub"
+          exe="$d/AfterdarkGamingHub.exe"
+          hash=$(jq -r .sha256 "$d/rust-update.json")
+          echo "$hash  $exe" | sha256sum -c -
+          echo "$(jq -r .sha256 "$d/update.json")  $d/GamingHub.ps1" | sha256sum -c -
+          if ! gh release view rust-v3.0.0 >/dev/null 2>&1; then
+            gh release create rust-v3.0.0 "$exe" --target "$GITHUB_SHA" --title 'Afterdark Gaming Hub 3.0.0' --notes 'Rust desktop migration. The existing updater backs up the previous launcher script. Motion defaults off. Use the backup folder for manual recovery.'
+          fi
+          curl --retry 4 --retry-all-errors -fsSL "$(jq -r .url "$d/rust-update.json")" -o "$RUNNER_TEMP/check.exe"
+          echo "$hash  $RUNNER_TEMP/check.exe" | sha256sum -c -
+          cp "$d/GamingHub.ps1" releases/3.0.0/
+          cp "$d/rust-update.json" .
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f releases/3.0.0/GamingHub.ps1 rust-update.json
+          git commit -m 'Stage verified Gaming Hub 3.0.0 migration and native feed'
+          rev=$(git rev-parse HEAD)
+          git push origin HEAD:main
+          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$rev/releases/3.0.0/GamingHub.ps1"
+          curl --retry 5 --retry-all-errors -fsSL "$url" -o "$RUNNER_TEMP/check.ps1"
+          cmp "$d/GamingHub.ps1" "$RUNNER_TEMP/check.ps1"
+          jq --arg url "$url" '.url=$url' "$d/update.json" > update.json
+          git add update.json
+          git commit -m 'Activate Gaming Hub 3.0.0 automatic migration'
+          git push origin HEAD:main
