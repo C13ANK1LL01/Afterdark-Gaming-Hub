@@ -1,0 +1,109 @@
+name: Gaming Hub automatic optimisation 3.0.1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hub301.yml']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust-hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Update Rust thumbnail loading and background polling
+        shell: python
+        run: |
+          from pathlib import Path
+          for name in ['Cargo.toml','Cargo.lock','tauri.conf.json']:
+              p=Path(name)
+              t=p.read_text()
+              if name=='Cargo.lock':
+                  import re
+                  t=re.sub(r'(name = "afterdark-gaming-hub"\nversion = ")3\.0\.0',r'\g<1>3.0.1',t)
+              else: t=t.replace('3.0.0','3.0.1')
+              p.write_text(t)
+          p=Path('src/main.rs')
+          t=p.read_text().replace('if !path.is_file()||fs::metadata(path).map_err(|e|e.to_string())?.len()>20*1024*1024','let meta=fs::metadata(path).map_err(|e|e.to_string())?;if !meta.is_file()||meta.len()>20*1024*1024')
+          t=t.replace('let im=reader.decode().map_err(|e|e.to_string())?.thumbnail(size,size);','let decoded=reader.decode().map_err(|e|e.to_string())?;let im=if decoded.width()<=size && decoded.height()<=size{decoded}else{decoded.thumbnail(size,size)};')
+          assert 'let decoded=' in t
+          p.write_text(t)
+          p=Path('ui/app.js')
+          t=p.read_text().replace('if(t.art)$(\'album\').src=t.art;else',"""if(t.art){if($('album').getAttribute('src')!==t.art)$('album').src=t.art}else""")
+          t=t.replace('timer=setInterval(background,12000)','timer=setInterval(background,document.hasFocus()?12000:45000)').replace("document.addEventListener('visibilitychange',()=>{schedule();", """for(const event of ['focus','blur'])window.addEventListener(event,()=>{clearInterval(timer);if(!document.hidden)timer=setInterval(background,document.hasFocus()?12000:45000)});
+          document.addEventListener('visibilitychange',()=>{schedule();""")
+          p.write_text(t)
+      - name: Validate frontend
+        run: node --check ui/app.js
+      - name: Test native code
+        run: cargo test --locked
+      - name: Build Windows executable
+        run: cargo build --release --locked
+      - name: Smoke-test opening a synthetic library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'afterdark-rust-smoke'
+          New-Item -ItemType Directory -Force (Join-Path $root 'rust-runtime') | Out-Null
+          $library=Join-Path $root 'library.json'
+          '[{"name":"Smoke Test","source":"Steam","target":"steam://rungameid/1","favorite":true,"installed":false,"last":"2026-12-01"}]' | Set-Content -LiteralPath $library -Encoding utf8
+          $before=(Get-FileHash -LiteralPath $library).Hash
+          $ready=Join-Path $root 'rust-runtime/ready-ci.txt'
+          $exe=Join-Path $pwd 'target/release/afterdark-gaming-hub.exe'
+          $process=Start-Process -FilePath $exe -ArgumentList ('--root "'+$root+'" --ready-file "'+$ready+'"') -PassThru
+          try{
+            $deadline=(Get-Date).AddSeconds(45)
+            while(!(Test-Path -LiteralPath $ready)){
+              if($process.HasExited -or (Get-Date) -gt $deadline){throw 'Rust WebView did not open the test library'}
+              Start-Sleep -Milliseconds 500
+            }
+            if((Get-FileHash -LiteralPath $library).Hash -ne $before){throw 'Opening the app unexpectedly altered the library'}
+          }finally{if(!$process.HasExited){Stop-Process -Id $process.Id -Force}}
+      - name: Prepare migration artifacts (do not publish the live feed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $version='3.0.1'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/afterdark-gaming-hub.exe dist/AfterdarkGamingHub.exe
+          $file=Get-Item dist/AfterdarkGamingHub.exe
+          $sha=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $url="https://github.com/C13ANK1LL01/Afterdark-Gaming-Hub/releases/download/rust-v$version/AfterdarkGamingHub.exe"
+          @{version=$version;url=$url;sha256=$sha;bytes=$file.Length}|ConvertTo-Json|Set-Content dist/rust-update.json -Encoding utf8
+          $bridge=(Get-Content migration/GamingHub.ps1.in -Raw).Replace('@@VERSION@@',$version).Replace('@@URL@@',$url).Replace('@@SHA256@@',$sha).Replace('@@BYTES@@',"$($file.Length)")
+          $tokens=$null;$errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($bridge,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Migration bridge syntax invalid'}
+          $bridge|Set-Content dist/GamingHub.ps1 -Encoding UTF8
+          @{version=$version;url="https://raw.githubusercontent.com/C13ANK1LL01/Afterdark-Gaming-Hub/main/releases/$version/GamingHub.ps1";sha256=(Get-FileHash dist/GamingHub.ps1 -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content dist/update.json -Encoding utf8
+      - name: Publish checked release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $m=Get-Content dist/rust-update.json -Raw | ConvertFrom-Json
+          if($m.version -ne '3.0.1'){throw 'Wrong version'}
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Cargo.toml Cargo.lock tauri.conf.json src/main.rs ui/app.js
+          git commit -m 'Optimise native thumbnail loading and background work in Gaming Hub 3.0.1'
+          git push origin HEAD:main
+          if($LASTEXITCODE){throw 'Source push failed'}
+          gh release create rust-v3.0.1 dist/AfterdarkGamingHub.exe --target (git rev-parse HEAD) --title 'Gaming Hub 3.0.1' --notes 'Automatic thumbnail and polling optimisations. Existing motion and theme controls retained.'
+          if($LASTEXITCODE){throw 'Release failed'}
+          Invoke-WebRequest $m.url -OutFile verified.exe
+          if((Get-FileHash verified.exe).Hash -ne $m.sha256){throw 'Hash mismatch'}
+          Copy-Item dist/rust-update.json ../rust-update.json
+          New-Item -ItemType Directory -Force ../releases/3.0.1 | Out-Null
+          Copy-Item dist/GamingHub.ps1 ../releases/3.0.1/
+          git add -f ../rust-update.json ../releases/3.0.1/GamingHub.ps1
+          git commit -m 'Stage 3.0.1 migration'
+          $legacy=Get-Content dist/update.json -Raw | ConvertFrom-Json
+          $legacy.url=$legacy.url.Replace('/main/',('/'+(git rev-parse HEAD)+'/'))
+          $legacy | ConvertTo-Json | Set-Content ../update.json -Encoding utf8
+          git add ../update.json
+          git commit -m 'Activate Gaming Hub 3.0.1'
+          git push origin HEAD:main
