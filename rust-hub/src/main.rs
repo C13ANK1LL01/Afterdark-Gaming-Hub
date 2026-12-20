@@ -116,12 +116,12 @@ async fn open_service(name:String)->Result<()>{
 pub(crate) fn thumb(bytes:&[u8],size:u32)->Result<String>{
     let mut reader=ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e|e.to_string())?;
     let mut limits=Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(96*1024*1024);reader.limits(limits);
-    let im=reader.decode().map_err(|e|e.to_string())?.thumbnail(size,size);
+    let decoded=reader.decode().map_err(|e|e.to_string())?;let im=if decoded.width()<=size && decoded.height()<=size{decoded}else{decoded.thumbnail(size,size)};
     let mut output=Cursor::new(Vec::new());im.write_to(&mut output,ImageFormat::Png).map_err(|e|e.to_string())?;
     Ok(format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(output.into_inner())))
 }
 fn file_thumb(path:&Path,size:u32)->Result<String>{
-    if !path.is_file()||fs::metadata(path).map_err(|e|e.to_string())?.len()>20*1024*1024{return Err("Image unavailable".into())}
+    let meta=fs::metadata(path).map_err(|e|e.to_string())?;if !meta.is_file()||meta.len()>20*1024*1024{return Err("Image unavailable".into())}
     thumb(&fs::read(path).map_err(|e|e.to_string())?,size)
 }
 #[tauri::command]

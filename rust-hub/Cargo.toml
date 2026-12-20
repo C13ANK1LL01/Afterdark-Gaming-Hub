@@ -1,6 +1,6 @@
 [package]
 name = "afterdark-gaming-hub"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 
 [build-dependencies]

@@ -112,8 +112,9 @@ for(const b of document.querySelectorAll('[data-nav]'))b.onclick=()=>{if(!model)
 $('spotify').onclick=()=>invoke('open_service',{name:'spotify'}).catch(e=>status(String(e)));for(const b of document.querySelectorAll('[data-media]'))b.onclick=()=>invoke('media_key',{action:b.dataset.media}).catch(e=>status(String(e)));
 async function background(){if(document.hidden||!model||busy||updatePending)return;
  if(!syncPending){syncPending=true;invoke('sync_library').then(g=>{if(g){cache.clear();setGames(g)}}).catch(()=>{}).finally(()=>syncPending=false)}
- if(!mediaPending){mediaPending=true;invoke('media_track').then(t=>{$('track-detail').textContent=t.title?(t.title+' · '+t.artist):'Spotify not open';$('album').hidden=!t.art;if(t.art)$('album').src=t.art;else $('album').removeAttribute('src')}).catch(()=>{}).finally(()=>mediaPending=false)}
+ if(!mediaPending){mediaPending=true;invoke('media_track').then(t=>{$('track-detail').textContent=t.title?(t.title+' · '+t.artist):'Spotify not open';$('album').hidden=!t.art;if(t.art){if($('album').getAttribute('src')!==t.art)$('album').src=t.art}else $('album').removeAttribute('src')}).catch(()=>{}).finally(()=>mediaPending=false)}
 }
-function schedule(){clearInterval(timer);document.body.classList.toggle('hidden',document.hidden);if(!document.hidden){background();pumpCovers();timer=setInterval(background,12000)}else{$('motion').replaceChildren()}}
+function schedule(){clearInterval(timer);document.body.classList.toggle('hidden',document.hidden);if(!document.hidden){background();pumpCovers();timer=setInterval(background,document.hasFocus()?12000:45000)}else{$('motion').replaceChildren()}}
+for(const event of ['focus','blur'])window.addEventListener(event,()=>{clearInterval(timer);if(!document.hidden)timer=setInterval(background,document.hasFocus()?12000:45000)});
 document.addEventListener('visibilitychange',()=>{schedule();if(!document.hidden&&model)applyTheme()});
 (async()=>{try{model=await invoke('load');$('theme').append(...model.themes.map(t=>new Option(t.name)));if(!model.themes.some(t=>t.name===model.preferences.theme))model.preferences.theme=model.themes[0].name;await applyTheme();render();schedule();await invoke('frontend_ready');if(model.preferences.auto_update)checkUpdate(true)}catch(e){status('Could not open library: '+String(e))}})();
