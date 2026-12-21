@@ -1,0 +1,101 @@
+name: Gaming Hub Google Drive backup 3.0.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hub303.yml']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust-hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate frontend
+        run: node --check ui/app.js
+      - name: Check hidden and restored library paging
+        shell: pwsh
+        run: |
+          @'
+          const source=require('fs').readFileSync('ui/app.js','utf8');
+          const assert=require('node:assert/strict');
+          let shown=0,filtered=[1],timer=null,loads=0,polls=0;
+          const document={hidden:true,body:{classList:{toggle(){}}},hasFocus:()=>true};
+          const $=()=>({replaceChildren(){}});
+          function appendPage(){loads++;shown=1}
+          function background(){polls++}
+          function pumpCovers(){}
+          const setInterval=()=>1,clearInterval=()=>{};
+          eval(source.slice(source.indexOf('function schedule()'),source.indexOf("for(const event of ['focus','blur']")));
+          schedule();assert.equal(loads,0);assert.equal(polls,0);
+          document.hidden=false;schedule();schedule();assert.equal(loads,1);
+          '@ | node
+      - name: Test native code
+        run: cargo test --locked
+      - name: Build Windows executable
+        run: cargo build --release --locked
+      - name: Smoke-test opening a synthetic library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'afterdark-rust-smoke'
+          New-Item -ItemType Directory -Force (Join-Path $root 'rust-runtime') | Out-Null
+          $library=Join-Path $root 'library.json'
+          '[{"name":"Smoke Test","source":"Steam","target":"steam://rungameid/1","favorite":true,"installed":false,"last":"2026-12-01"}]' | Set-Content -LiteralPath $library -Encoding utf8
+          $before=(Get-FileHash -LiteralPath $library).Hash
+          $ready=Join-Path $root 'rust-runtime/ready-ci.txt'
+          $exe=Join-Path $pwd 'target/release/afterdark-gaming-hub.exe'
+          $process=Start-Process -FilePath $exe -ArgumentList ('--root "'+$root+'" --ready-file "'+$ready+'"') -PassThru
+          try{
+            $deadline=(Get-Date).AddSeconds(45)
+            while(!(Test-Path -LiteralPath $ready)){
+              if($process.HasExited -or (Get-Date) -gt $deadline){throw 'Rust WebView did not open the test library'}
+              Start-Sleep -Milliseconds 500
+            }
+            if((Get-FileHash -LiteralPath $library).Hash -ne $before){throw 'Opening the app unexpectedly altered the library'}
+          }finally{if(!$process.HasExited){Stop-Process -Id $process.Id -Force}}
+      - name: Prepare migration artifacts (do not publish the live feed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $version='3.0.3'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/afterdark-gaming-hub.exe dist/AfterdarkGamingHub.exe
+          $file=Get-Item dist/AfterdarkGamingHub.exe
+          $sha=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $url="https://github.com/C13ANK1LL01/Afterdark-Gaming-Hub/releases/download/rust-v$version/AfterdarkGamingHub.exe"
+          @{version=$version;url=$url;sha256=$sha;bytes=$file.Length}|ConvertTo-Json|Set-Content dist/rust-update.json -Encoding utf8
+          $bridge=(Get-Content migration/GamingHub.ps1.in -Raw).Replace('@@VERSION@@',$version).Replace('@@URL@@',$url).Replace('@@SHA256@@',$sha).Replace('@@BYTES@@',"$($file.Length)")
+          $tokens=$null;$errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($bridge,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Migration bridge syntax invalid'}
+          $bridge|Set-Content dist/GamingHub.ps1 -Encoding UTF8
+          @{version=$version;url="https://raw.githubusercontent.com/C13ANK1LL01/Afterdark-Gaming-Hub/main/releases/$version/GamingHub.ps1";sha256=(Get-FileHash dist/GamingHub.ps1 -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json | Set-Content dist/update.json -Encoding utf8
+      - name: Publish checked release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $m=Get-Content dist/rust-update.json -Raw | ConvertFrom-Json
+          if($m.version -ne '3.0.3'){throw 'Wrong version'}
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh release create rust-v3.0.3 dist/AfterdarkGamingHub.exe --target (git rev-parse HEAD) --title 'Gaming Hub 3.0.3' --notes 'Back up a snapshot of your game library to Google Drive for desktop from Settings.'
+          if($LASTEXITCODE){throw 'Release failed'}
+          Invoke-WebRequest $m.url -OutFile verified.exe
+          if((Get-FileHash verified.exe).Hash -ne $m.sha256){throw 'Hash mismatch'}
+          Copy-Item dist/rust-update.json ../rust-update.json
+          New-Item -ItemType Directory -Force ../releases/3.0.3 | Out-Null
+          Copy-Item dist/GamingHub.ps1 ../releases/3.0.3/
+          git add -f ../rust-update.json ../releases/3.0.3/GamingHub.ps1
+          git commit -m 'Stage 3.0.3 migration'
+          $legacy=Get-Content dist/update.json -Raw | ConvertFrom-Json
+          $legacy.url=$legacy.url.Replace('/main/',('/'+(git rev-parse HEAD)+'/'))
+          $legacy | ConvertTo-Json | Set-Content ../update.json -Encoding utf8
+          git add ../update.json
+          git commit -m 'Activate Gaming Hub 3.0.3'
+          git push origin HEAD:main
+          if($LASTEXITCODE){throw "Feed push failed"}

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod drive;
 mod library;mod scanner;mod media;mod update;
 use library::{Game,Preferences,Theme,Result};
 use std::{collections::HashMap,fs,io::Cursor,path::{Path,PathBuf},sync::{Arc,Mutex},time::SystemTime};
@@ -100,6 +101,17 @@ async fn save_preferences(prefs:Preferences,state:State<'_,Shared>)->Result<()>{
     let h=state.inner().clone();job(move||library::save_prefs(&h.root,&prefs)).await
 }
 #[tauri::command]
+async fn google_backup(state:State<'_,Shared>)->Result<String>{
+    let h=state.inner().clone();
+    job(move||{
+        let Some(dest)=drive::destination("Afterdark Gaming Hub","a library snapshot including game names, favourites and local paths").map_err(|e|e.to_string())? else{return Ok("Backup cancelled".into())};
+        let src=library::backup(&h.root,true)?.ok_or("No library file yet")?;
+        let target=dest.join(src.file_name().ok_or("Missing backup filename")?);
+        if !drive::copy(&src,&target).map_err(|e|e.to_string())?{return Err("Backup already exists. Try again.".into())}
+        Ok(format!("Verified {}. Check upload progress in Google Drive.",target.display()))
+    }).await
+}
+#[tauri::command]
 async fn backup_library(state:State<'_,Shared>)->Result<String>{
     let h=state.inner().clone();job(move||Ok(library::backup(&h.root,true)?.map(|p|p.to_string_lossy().into_owned()).unwrap_or_else(||"No library file yet".into()))).await
 }
@@ -184,7 +196,7 @@ fn run()->Result<()>{
     let games=if path.exists(){library::list_json(&path)?}else{vec![]};
     let h=Arc::new(Hub{root,games:Mutex::new(games),bridge:Mutex::new(Bridge::default()),ready});
     tauri::Builder::default().manage(h)
-        .invoke_handler(tauri::generate_handler![load,sync_library,launch_game,favorite,remove_game,add_game,scan_drives,list_launchers,save_preferences,backup_library,open_location,open_service,cover,theme_icons,icon_audit,media_track,media_key,check_update,install_update,frontend_ready])
+        .invoke_handler(tauri::generate_handler![load,sync_library,launch_game,favorite,remove_game,add_game,scan_drives,list_launchers,save_preferences,backup_library,google_backup,open_location,open_service,cover,theme_icons,icon_audit,media_track,media_key,check_update,install_update,frontend_ready])
         .run(tauri::generate_context!()).map_err(|e|e.to_string())
 }
 fn main(){
