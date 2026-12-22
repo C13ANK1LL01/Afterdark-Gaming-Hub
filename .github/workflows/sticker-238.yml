@@ -1,0 +1,75 @@
+name: Publish Sticker Library binary 2.3.8
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sticker-238.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish only the Windows executable
+        run: |
+          set -euo pipefail
+          for part in 6fe2217c7afbc299de2539bd3e4c4b38a552f3cf 601f1dcd4bc37afab5de120306121d10f5de334f a1187d04c3b685bab6832fbeb660f905befef4d1 ee6fedc17ccfb4983516a8a52d1acc553c0db6b1 311dd9b3b9750474fe2455e6e1680b3ba0d3ccea 0b240e0d5955fe85dec149ed2a00e6cea7ae5670 0f7db872642af693a3a40de8bf25cbec5b4628bf 493db8c1e9d875f69e7548347cc1b90c0cab20e5 932d634bffdec20492adacbc6e2fc1b7ac80b72c c98822b5d3df85d78b609633ce8ed0377283ab36 45b72996f6312051794a122bd28186972c930695 e8eab7ba64cb196d2cca4167200ca30f884522d0 08acc8cf77604f8a62980173a5eed71c0ca04440 a313df4513204c8a44df5d12dad524996369ec0b bdb08986ccb86d88444874594719390210eeddc7 f0b4ce32f576c411b4014e6ab528ed5df8a80a64 afc8914d435233f2b3cc23f3bbe80ee20f96686c 7b87cf502f588eeb099efd64a360f4c35dd1ace1 901b4139157bd34037895b2f3a1e702f00c3a2fb 1c493ba67e9d13413a5fb24179394e62939916f9 941c5117fa41f0cb6ffb84acc613e439106ff26e; do
+            gh api "repos/$GH_REPO/git/blobs/$part" --jq .content | base64 --decode >> host.gz
+          done
+          gzip -dc host.gz > Afterdark.exe
+          echo 'aca79f053c4c399e8fe961da830563cea31acc5ef7929681854cb44e1afb2350  Afterdark.exe' | sha256sum -c -
+          tag=sticker-v2.3.8
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" Afterdark.exe --latest=false --target "$GITHUB_SHA" --title 'Sticker Library 2.3.8 (separate Windows app)' --notes 'New Underground neon subway badge for the Sticker Library window, executable and taskbar.'
+          fi
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/Afterdark.exe" -o public.exe
+          cmp Afterdark.exe public.exe
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e '.[] | select(.tag_name=="sticker-v2.3.8") | .assets[] | select(.name=="Afterdark.exe" and .digest=="sha256:aca79f053c4c399e8fe961da830563cea31acc5ef7929681854cb44e1afb2350")' >/dev/null
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -v '^sticker-'
+
+  automatic-update:
+    needs: publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 7
+    steps:
+      - name: Exercise the real public 2.3.7 to 2.3.8 upgrade
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Drawing
+          $root=Join-Path $env:RUNNER_TEMP 'Sticker test'
+          $env:LOCALAPPDATA=Join-Path $root 'profile'
+          New-Item -ItemType Directory -Path "$root\Web" -Force | Out-Null
+          Set-Content "$root\Web\index.html" '<html><body><main id="workspace"></main></body></html>'
+          $exe="$root\Afterdark.exe"
+          $log="$env:LOCALAPPDATA\C13ANK1LL Afterdark\native-update.log"
+          Invoke-WebRequest -UseBasicParsing 'https://github.com/C13ANK1LL01/Afterdark-Gaming-Hub/releases/download/sticker-v2.3.7/Afterdark.exe' -OutFile $exe
+          $old='1dcd28abc02a1bb1e07d5b7c90e6c19bf58e491d2368c44af293b01cffc76c67'
+          if ((Get-FileHash $exe).Hash -ne $old) { throw 'Wrong initial EXE' }
+          function Wait-Status($message) {
+            for ($i=0;$i -lt 135;$i++) {
+              if (Test-Path $log) {
+                $line=Get-Content $log -Raw
+                if ($line -like "*$message*") {Write-Host $line;return}
+                if ($line -and $line -notlike '*Downloaded*') {throw $line}
+              }
+              Start-Sleep -Seconds 1
+            }
+            throw "Timed out waiting for $message"
+          }
+          $p=Start-Process $exe -WorkingDirectory $root -PassThru
+          Wait-Status 'Downloaded 2.3.8'
+          if (!$p.CloseMainWindow()) { Stop-Process -Id $p.Id }
+          $p.WaitForExit()
+          Wait-Status 'Installed 2.3.8'
+          if ((Get-FileHash $exe).Hash -ne 'aca79f053c4c399e8fe961da830563cea31acc5ef7929681854cb44e1afb2350' -or (Get-FileHash "$exe.previous").Hash -ne $old) {throw 'Replacement or backup mismatch'}
+          if (!( [System.Drawing.Icon]::ExtractAssociatedIcon($exe) )) { throw "Missing application icon" }
+          Remove-Item $log
+          $p=Start-Process $exe -WorkingDirectory $root -PassThru
+          Wait-Status 'Up to date 2.3.8'
+          Stop-Process -Id $p.Id
