@@ -1,0 +1,75 @@
+name: Publish Sticker Library binary 2.3.7
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sticker-237.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish only the Windows executable
+        run: |
+          set -euo pipefail
+          for part in 0201ef75a60f602079bd5c7ef47a89219a1935ca de7bc68c18b566b697b29bfa893fd5cfc427baa7 2cd75e47a487c5db185e38a07b4a5f9ef62ca471 7878bfd70cf385e2234ee4be77365afd279c288e 90781a2a3428ef261a8f724eb448debc3fe6f7ea 4e7bfcf5e970eded56c47cfe37bdd2364330fbcc df8df1231c9f31a70220313430673b896ac8b8f0 53aad5b71b25e9280573236a9fc2452900a46039 885178b1ae2efdef168d61dbf8ceb0cbd9526e8e 77c9432767aedcf694ceb2281216b48a5f01a81e ce1876dad67256acd081b94808b9a3a9200ffad9 4a4e5f9242a39d38d3399a967c691aea71c5a5fc 541a9ccb85d8f20e153e5d563a8c83f330e8bb39 28ef7881e1fb863a9f5cc46198b31de06afa883d 0a40943a5555b090bedd29ebf97edddd5853bacc e219da2f1196dd8194a303363105163c71145a8f fb05ee2b52af006daf935487976f3e1041e792f4 e71acda0bd161a39f154138e0c3104b59f0fdbc6 f1808ede1960cd9b075978e4d140b9e9b99fefc9 46542e10d946070395a10de023c2b9f5bbc59c07 8fef930b6440692089d6bd465e9494b421e87743; do
+            gh api "repos/$GH_REPO/git/blobs/$part" --jq .content | base64 --decode >> host.gz
+          done
+          gzip -dc host.gz > Afterdark.exe
+          echo '1dcd28abc02a1bb1e07d5b7c90e6c19bf58e491d2368c44af293b01cffc76c67  Afterdark.exe' | sha256sum -c -
+          tag=sticker-v2.3.7
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" Afterdark.exe --latest=false --target "$GITHUB_SHA" --title 'Sticker Library 2.3.7 (separate Windows app)' --notes 'Repair Windows taskbar icons and refresh the displayed icon when changing display scale.'
+          fi
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$tag/Afterdark.exe" -o public.exe
+          cmp Afterdark.exe public.exe
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e '.[] | select(.tag_name=="sticker-v2.3.7") | .assets[] | select(.name=="Afterdark.exe" and .digest=="sha256:1dcd28abc02a1bb1e07d5b7c90e6c19bf58e491d2368c44af293b01cffc76c67")' >/dev/null
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -v '^sticker-'
+
+  automatic-update:
+    needs: publish
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 7
+    steps:
+      - name: Exercise the real public 2.3.5 to 2.3.7 upgrade
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Drawing
+          $root=Join-Path $env:RUNNER_TEMP 'Sticker test'
+          $env:LOCALAPPDATA=Join-Path $root 'profile'
+          New-Item -ItemType Directory -Path "$root\Web" -Force | Out-Null
+          Set-Content "$root\Web\index.html" '<html><body><main id="workspace"></main></body></html>'
+          $exe="$root\Afterdark.exe"
+          $log="$env:LOCALAPPDATA\C13ANK1LL Afterdark\native-update.log"
+          Invoke-WebRequest -UseBasicParsing 'https://github.com/C13ANK1LL01/Afterdark-Gaming-Hub/releases/download/sticker-v2.3.5/Afterdark.exe' -OutFile $exe
+          $old='98c498395ff93424d4c803cdf35bafe2bdc1f1034123e0c1e2687e88b07a1556'
+          if ((Get-FileHash $exe).Hash -ne $old) { throw 'Wrong initial EXE' }
+          function Wait-Status($message) {
+            for ($i=0;$i -lt 135;$i++) {
+              if (Test-Path $log) {
+                $line=Get-Content $log -Raw
+                if ($line -like "*$message*") {Write-Host $line;return}
+                if ($line -and $line -notlike '*Downloaded*') {throw $line}
+              }
+              Start-Sleep -Seconds 1
+            }
+            throw "Timed out waiting for $message"
+          }
+          $p=Start-Process $exe -WorkingDirectory $root -PassThru
+          Wait-Status 'Downloaded 2.3.7'
+          if (!$p.CloseMainWindow()) { Stop-Process -Id $p.Id }
+          $p.WaitForExit()
+          Wait-Status 'Installed 2.3.7'
+          if ((Get-FileHash $exe).Hash -ne '1dcd28abc02a1bb1e07d5b7c90e6c19bf58e491d2368c44af293b01cffc76c67' -or (Get-FileHash "$exe.previous").Hash -ne $old) {throw 'Replacement or backup mismatch'}
+          if (!( [System.Drawing.Icon]::ExtractAssociatedIcon($exe) )) { throw "Missing application icon" }
+          Remove-Item $log
+          $p=Start-Process $exe -WorkingDirectory $root -PassThru
+          Wait-Status 'Up to date 2.3.7'
+          Stop-Process -Id $p.Id
